@@ -203,6 +203,8 @@ pub struct Bar {
     tucking: bool,
     /// The pointer is pushing against its edge; `TIMER_EDGE` runs.
     pub edge_touched: bool,
+    /// Held out over a fullscreen app after Start opened it.
+    pub start_hold: bool,
     pub side: Side,
     /// Thickness and gap from the screen edge (DIP).
     thick: f32,
@@ -327,6 +329,7 @@ impl Bar {
             hiding: Hiding::default(),
             tucking: false,
             edge_touched: false,
+            start_hold: false,
             side,
             thick,
             gap,

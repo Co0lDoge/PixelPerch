@@ -298,10 +298,13 @@ impl Host {
         if self.flyout.is_some() || self.press.is_some() {
             return;
         }
-        if let BarHit::Task(g) = part
-            && self.show_peek(i, g)
-        {
-            return;
+        if let BarHit::Task(g) = part {
+            if super::tuck::start_screen().as_deref() == Some(self.bars[i].monitor.id.as_str()) {
+                return;
+            }
+            if self.show_peek(i, g) {
+                return;
+            }
         }
         let text = match part {
             BarHit::Tray(k) => match self.tray_view.shown.get(k) {

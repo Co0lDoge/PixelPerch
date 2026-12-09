@@ -72,12 +72,12 @@ pub fn is_start_menu(exe: &str) -> bool {
         || name.eq_ignore_ascii_case("SearchApp.exe")
 }
 
-/// Adjusts a screen's cover when Start is open on it, or when a dock flyout
-/// was opened from Start over a fullscreen window.
-pub fn cover_with_shell(cover: Cover, start_open: bool, flyout_open: bool) -> Cover {
+/// Adjusts a screen's cover when Start is open on it, or while the dock is
+/// held in use after Start dismissed over a fullscreen window.
+pub fn cover_with_shell(cover: Cover, start_open: bool, held: bool) -> Cover {
     if start_open {
         Cover::Clear
-    } else if flyout_open && cover == Cover::Fullscreen {
+    } else if held && cover == Cover::Fullscreen {
         Cover::Window
     } else {
         cover

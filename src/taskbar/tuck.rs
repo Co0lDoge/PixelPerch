@@ -80,7 +80,7 @@ fn see(hwnd: HWND) -> Option<(String, Seen)> {
 }
 
 /// The screen Windows' Start menu (or Search) is currently open on, if any.
-fn start_screen() -> Option<String> {
+pub(super) fn start_screen() -> Option<String> {
     let fg = unsafe { GetForegroundWindow() };
     if fg.is_invalid() || !unsafe { IsWindowVisible(fg) }.as_bool() {
         return None;
@@ -121,13 +121,19 @@ impl Host {
             }
         }
         let start_mon = self.cfg.show_with_start.then(start_screen).flatten();
+        if let Some(mon) = &start_mon
+            && self.peek.as_ref().is_some_and(|p| self.bars[p.bar].monitor.id == *mon)
+        {
+            self.close_peek();
+        }
+        let had_hold: Vec<String> = self.bars.iter().filter(|b| b.start_hold).map(|b| b.monitor.id.clone()).collect();
         for i in 0..self.bars.len() {
             let Some(cover) = covers.iter().find(|(id, _)| *id == self.bars[i].monitor.id).map(|(_, c)| *c) else { continue };
             let mon = &self.bars[i].monitor.id;
             let start_open = start_mon.as_deref() == Some(mon.as_str());
-            let flyout_open = self.cfg.show_with_start
-                && self.flyout.as_ref().is_some_and(|f| self.bars[f.bar].monitor.id == *mon);
-            let cover = cover_with_shell(cover, start_open, flyout_open);
+            let held = self.cfg.show_with_start && cover == Cover::Fullscreen && had_hold.iter().any(|id| id == mon) && self.in_use(i);
+            self.bars[i].start_hold = start_open || held;
+            let cover = cover_with_shell(cover, start_open, held);
             let next = self.bars[i].hiding.set_cover(cover, self.in_use(i));
             self.apply_hiding(i, next);
         }
@@ -227,9 +233,16 @@ impl Host {
 
     pub(super) fn on_away_timer(&mut self, i: usize) {
         let next = self.bars[i].hiding.look(self.in_use(i));
-        self.apply_hiding(i, next);
-        if next.place() != Place::Out {
+        if next.place() != Place::Out && self.bars[i].start_hold {
+            let mon = self.bars[i].monitor.id.clone();
+            for b in &mut self.bars {
+                if b.monitor.id == mon {
+                    b.start_hold = false;
+                }
+            }
             self.refresh_hiding();
+            return;
         }
+        self.apply_hiding(i, next);
     }
 }
