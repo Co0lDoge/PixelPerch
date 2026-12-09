@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP};
 
-use super::bar::{BarHit, TRAY_ICON, centred};
+use super::bar::{BarHit, BarKind, TRAY_ICON, centred};
 use super::buttons::OpenFlyout;
 use super::flyout::{self, Flyout, FlyoutKind};
 use super::tray::click::{TrayClick, post_click};
@@ -106,7 +106,7 @@ impl Host {
 
     fn tray_bitmap(&mut self, icon: &Icon, scale: f32) -> Option<ID2D1Bitmap1> {
         let h = icon.icon.as_ref()?.handle();
-        let px = icons::native_icon_px(TRAY_ICON, scale);
+        let px = icons::icon_px(TRAY_ICON, self.cfg.icon_scale(), scale);
         let key = (icon.id, h.0 as isize, px);
         if let Some(b) = self.tray_view.bitmaps.get(&key) {
             return b.clone();
@@ -118,7 +118,10 @@ impl Host {
 
     /// The dock that carries the tray: the primary monitor's (as Windows').
     pub(super) fn tray_bar(&self) -> Option<usize> {
-        self.bars.iter().position(|b| b.monitor.primary).or((!self.bars.is_empty()).then_some(0))
+        self.bars
+            .iter()
+            .position(|b| b.kind != BarKind::Apps && b.monitor.primary)
+            .or_else(|| self.bars.iter().position(|b| b.kind != BarKind::Apps))
     }
 
     /// What dock `i` shows of the tray: its icons' pictures, and the "^"

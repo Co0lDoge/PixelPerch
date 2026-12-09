@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, SHELLHOOKINFO, SetTimer, WM_CLOSE, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
 };
 
-use super::bar::{BarHit, ICON, TaskCell};
+use super::bar::{BarHit, BarKind, ICON, TaskCell};
 use super::flyout::{self, Flyout, FlyoutKind, MenuOf, RowHit};
 use super::geometry;
 use super::pins::{self, PinTarget};
@@ -179,8 +179,9 @@ impl Host {
     /// One button per app, for a bar at `scale`.
     pub(super) fn task_cells(&mut self, i: usize) -> Vec<TaskCell> {
         let scale = self.bars[i].monitor.scale;
-        let px = icons::native_icon_px(ICON, scale);
-        let large_px = LARGE_PX.max(icons::native_icon_px(ICON * 2.0, scale));
+        let icon_scale = self.cfg.icon_scale();
+        let px = icons::icon_px(ICON, icon_scale, scale);
+        let large_px = LARGE_PX.max(icons::icon_px(ICON * 2.0, icon_scale, scale));
         let active = self.tasks.active();
         let groups = self.bar_groups(i);
         let mut out = Vec::with_capacity(groups.len());
@@ -203,7 +204,7 @@ impl Host {
 
     /// Whether each dock shows only its own screen's windows.
     pub(super) fn apart(&self) -> bool {
-        self.cfg.apps == BarApps::Screen && self.bars.len() > 1
+        self.cfg.apps == BarApps::Screen && self.bars.iter().filter(|b| b.kind != BarKind::Controls).count() > 1
     }
 
     /// The apps dock `i` shows, in order (a button's number is its index).
@@ -237,7 +238,14 @@ impl Host {
 
     /// Win and a digit: app `n`, on the main dock.
     pub(super) fn on_number(&mut self, n: usize, new_window: bool) {
-        let Some(i) = self.tray_bar() else { return };
+        let Some(i) = self
+            .bars
+            .iter()
+            .position(|b| b.kind != BarKind::Controls && b.monitor.primary)
+            .or_else(|| self.bars.iter().position(|b| b.kind != BarKind::Controls))
+        else {
+            return;
+        };
         let Some(g) = self.bar_groups(i).get(n).cloned() else { return };
         self.close_peek();
         match tasks::number_action(&g, self.tasks.active()) {
@@ -720,7 +728,7 @@ impl Host {
         // SAFETY: for HSHELL_GETMINRECT, lParam is a SHELLHOOKINFO Windows
         // keeps alive for this call.
         let hwnd = unsafe { (*info).hwnd.0 as isize };
-        let Some(bar) = self.bars.first() else { return LRESULT(0) };
+        let Some(bar) = self.bars.iter().find(|b| b.kind != BarKind::Controls) else { return LRESULT(0) };
         let Some(g) = self.tasks.group_of(hwnd) else { return LRESULT(0) };
         let part = if g < bar.shown_tasks() { BarHit::Task(g) } else { BarHit::More };
         let Some(r) = bar.part_on_screen(part) else { return LRESULT(0) };

@@ -40,6 +40,16 @@ pub fn native_icon_px(dip: f32, scale: f32) -> i32 {
     STOCK_PX.into_iter().min_by(|a, b| off(*a).total_cmp(&off(*b)).then(b.cmp(a))).unwrap_or(24)
 }
 
+/// Target icon size in physical pixels: keeps stock sizes at 1.0x for
+/// pixel-crisp rendering, and scales smoothly otherwise.
+pub fn icon_px(dip: f32, icon_scale: f32, dpi: f32) -> i32 {
+    if (icon_scale - 1.0).abs() < 0.01 {
+        native_icon_px(dip, dpi)
+    } else {
+        (dip * icon_scale * dpi).round().max(1.0) as i32
+    }
+}
+
 /// BGRA pixels with their colour multiplied by their alpha. The shell hands
 /// out both kinds without saying which; only plain alpha has a colour
 /// brighter than its alpha.
@@ -133,6 +143,7 @@ mod tests {
         // A 20 DIP slot: 20 px at 100%, 24 px (not 25) at 125%, 32 at 150%.
         assert_eq!((native_icon_px(20.0, 1.0), native_icon_px(20.0, 1.25), native_icon_px(20.0, 1.5)), (20, 24, 32));
         assert_eq!((native_icon_px(20.0, 2.0), native_icon_px(16.0, 1.25)), (40, 20));
+        assert_eq!((icon_px(20.0, 1.0, 1.25), icon_px(20.0, 1.5, 1.0)), (24, 30));
     }
 
     /// Live check (run with --ignored): icons come back exactly the size

@@ -85,7 +85,8 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
 
 ## The dock
 
-`src/taskbar/`. A thread-local `Host` on the UI thread owns a `Bar` per screen.
+`src/taskbar/`. A thread-local `Host` on the UI thread owns a `Bar` per screen
+(or two — `Apps` and `Controls` — when `taskbar.split` is on).
 
 - **Hiding Windows' taskbar** (`explorer.rs`): it is set to auto-hide and its
   windows are hidden. What it was before goes into `data\taskbar-hidden.txt`

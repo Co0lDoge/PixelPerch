@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow}
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowRect, IsIconic, IsWindowArranged, IsWindowVisible, IsZoomed, KillTimer, SM_CXSCREEN, SM_CYSCREEN, SetTimer};
 use windows::core::BOOL;
 
-use super::hide::{Hiding, Place, Seen, cover_of};
+use super::hide::{Cover, Hiding, Place, Seen, cover_of};
 use super::{Host, winwatch};
 use crate::layout::RectI;
 use crate::{log, monitors};
@@ -83,12 +83,28 @@ impl Host {
         let seen: Vec<(isize, String, Seen)> = in_front_order(&wanted).into_iter().filter_map(|h| see(h).map(|(id, s)| (h.0 as isize, id, s))).collect();
         self.note_screens(seen.iter().filter(|(_, _, s)| !monitors::is_desktop(&s.class)).map(|(h, id, _)| (*h, id.clone())).collect());
         let windows: Vec<(String, Seen)> = seen.into_iter().map(|(_, id, s)| (id, s)).collect();
-        for i in 0..self.bars.len() {
-            let Some(dock) = self.bars[i].dock() else { continue };
-            let screen = &self.bars[i].monitor;
+        let rank = |c: Cover| match c {
+            Cover::Clear => 0u8,
+            Cover::Window => 1,
+            Cover::Fullscreen => 2,
+        };
+        let mut covers: Vec<(String, Cover)> = Vec::new();
+        for b in &self.bars {
+            let Some(dock) = b.dock() else { continue };
+            let screen = &b.monitor;
             // The desktop is one window over all screens.
             let here: Vec<Seen> = windows.iter().filter(|(id, s)| *id == screen.id || monitors::is_desktop(&s.class)).map(|(_, s)| s.clone()).collect();
-            let cover = cover_of(&here, screen.rect, dock, self.cfg.hiding());
+            let c = cover_of(&here, screen.rect, dock, self.cfg.hiding());
+            if let Some((_, prev)) = covers.iter_mut().find(|(id, _)| *id == screen.id) {
+                if rank(c) > rank(*prev) {
+                    *prev = c;
+                }
+            } else {
+                covers.push((screen.id.clone(), c));
+            }
+        }
+        for i in 0..self.bars.len() {
+            let Some(cover) = covers.iter().find(|(id, _)| *id == self.bars[i].monitor.id).map(|(_, c)| *c) else { continue };
             let next = self.bars[i].hiding.set_cover(cover, self.in_use(i));
             self.apply_hiding(i, next);
         }
@@ -108,29 +124,32 @@ impl Host {
         }
     }
 
-    /// The pointer is on dock `i` or still at the edge that called it, or a
-    /// menu of it is open.
+    /// The pointer is on dock `i` (or its sibling on the same screen), or
+    /// still at the edge that called it, or a menu of it is open.
     fn in_use(&self, i: usize) -> bool {
-        let b = &self.bars[i];
-        (b.hiding.place() == Place::Out && pointer_in(b.rect))
-            || (b.hiding.watching() && pointer_in(b.strip()))
-            || self.flyout.as_ref().is_some_and(|f| f.bar == i)
-            || self.peek.as_ref().is_some_and(|p| p.bar == i)
+        let mon = &self.bars[i].monitor.id;
+        self.bars.iter().enumerate().filter(|(_, b)| b.monitor.id == *mon).any(|(j, b)| {
+            (b.dock().is_some()
+                && ((b.hiding.place() == Place::Out && pointer_in(b.rect)) || (b.hiding.watching() && pointer_in(b.strip()))))
+                || self.flyout.as_ref().is_some_and(|f| f.bar == j)
+                || self.peek.as_ref().is_some_and(|p| p.bar == j)
+        })
     }
 
     fn apply_hiding(&mut self, i: usize, next: Hiding) {
         let was = std::mem::replace(&mut self.bars[i].hiding, next);
-        if was.watching() != next.watching() {
+        let empty = self.bars[i].dock().is_none();
+        if was.watching() != (next.watching() && !empty) {
             let hwnd = Some(self.bars[i].hwnd);
             unsafe {
-                if next.watching() {
+                if next.watching() && !empty {
                     SetTimer(hwnd, TIMER_AWAY, AWAY_MS, None);
                 } else {
                     let _ = KillTimer(hwnd, TIMER_AWAY);
                 }
             }
         }
-        if was.place() == next.place() {
+        if empty || was.place() == next.place() {
             return;
         }
         let done = if next.place() == Place::Out {
@@ -173,10 +192,14 @@ impl Host {
         }
     }
 
-    /// Brings a tucked dock out over the window.
+    /// Brings a tucked dock (and its sibling on the same screen) out over the window.
     pub(super) fn call_out(&mut self, i: usize) {
-        let next = self.bars[i].hiding.call();
-        self.apply_hiding(i, next);
+        let mon = self.bars[i].monitor.id.clone();
+        let indices: Vec<usize> = self.bars.iter().enumerate().filter(|(_, b)| b.monitor.id == mon).map(|(j, _)| j).collect();
+        for j in indices {
+            let next = self.bars[j].hiding.call();
+            self.apply_hiding(j, next);
+        }
     }
 
     pub(super) fn on_away_timer(&mut self, i: usize) {

@@ -107,6 +107,14 @@ const GLYPH_MORE: char = '\u{E712}';
 const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_APP: char = '\u{ECAA}';
 
+/// Which part of a taskbar a `Bar` window holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BarKind {
+    Combined,
+    Apps,
+    Controls,
+}
+
 /// What a point on the dock is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BarHit {
@@ -166,6 +174,7 @@ pub struct TaskCell {
 
 pub struct Bar {
     pub hwnd: HWND,
+    pub kind: BarKind,
     pub monitor: MonitorInfo,
     pub visual: IslandVisual,
     /// Every part, in window DIPs.
@@ -198,6 +207,9 @@ pub struct Bar {
     /// Thickness and gap from the screen edge (DIP).
     thick: f32,
     gap: f32,
+    icon_scale: f32,
+    /// Space reserved at each end for a sibling `Controls` bar (DIP).
+    end_reserve: f32,
     /// The edge a notch dock hangs from; `None` for an island.
     hang: Option<Edge>,
 }
@@ -276,12 +288,16 @@ const ZERO: Vector2 = Vector2 { x: 0.0, y: 0.0 };
 
 impl Bar {
     /// A dock on `side` of `mon`. It shows on its first draw.
-    pub fn new(dev: &RenderDevice, mon: &MonitorInfo, cfg: &TaskbarCfg, side: Side) -> Result<Bar> {
+    pub fn new(dev: &RenderDevice, mon: &MonitorInfo, cfg: &TaskbarCfg, side: Side, kind: BarKind) -> Result<Bar> {
         let (thick, gap) = (cfg.height_dip(), cfg.gap_dip());
         let notch = cfg.shape == BarShape::Notch;
         let hang = notch.then(|| edge_of(side));
         let area = geometry::reserve_rect(mon.rect, mon.scale, thick, gap, side);
-        let first = geometry::dock_rect(area, mon.scale, thick, gap, thick, side);
+        let first = if kind == BarKind::Controls {
+            geometry::dock_end_rect(area, mon.scale, thick, gap, thick, side)
+        } else {
+            geometry::dock_rect(area, mon.scale, thick, gap, thick, side)
+        };
         let hwnd = create_window(first)?;
         let visual = match IslandVisual::new(dev, hwnd) {
             Ok(v) => v,
@@ -295,6 +311,7 @@ impl Bar {
         // From here, Drop destroys the window.
         let mut bar = Bar {
             hwnd,
+            kind,
             monitor: mon.clone(),
             visual,
             parts: DockParts::default(),
@@ -313,10 +330,14 @@ impl Bar {
             side,
             thick,
             gap,
+            icon_scale: cfg.icon_scale(),
+            end_reserve: 0.0,
             hang,
         };
         bar.place(dev)?;
-        drop::accept(hwnd);
+        if kind != BarKind::Controls {
+            drop::accept(hwnd);
+        }
         Ok(bar)
     }
 
@@ -340,7 +361,16 @@ impl Bar {
 
     /// Where a dock with contents `len` long goes, swollen by `swell` (DIP).
     fn dock_for(&self, len: f32, swell: f32) -> RectI {
-        geometry::dock_rect(self.area, self.monitor.scale, self.thick + swell, self.gap, self.dock_len(len), self.side)
+        if self.kind == BarKind::Controls {
+            geometry::dock_end_rect(self.area, self.monitor.scale, self.thick + swell, self.gap, self.dock_len(len), self.side)
+        } else {
+            geometry::dock_rect(self.area, self.monitor.scale, self.thick + swell, self.gap, self.dock_len(len), self.side)
+        }
+    }
+
+    /// Total dock length in DIPs (including shoulders), or `0.0` when empty.
+    pub fn dock_len_dip(&self) -> f32 {
+        if self.parts.len > 0.0 { self.dock_len(self.parts.len) } else { 0.0 }
     }
 
     fn radius_px(&self) -> f32 {
@@ -477,9 +507,11 @@ impl Bar {
         Ok(true)
     }
 
-    pub fn draw(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme, scene: BarScene) {
+    pub fn draw(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme, scene: BarScene, icon_scale: f32, end_reserve: f32) {
         let hover = scene.hover;
         self.scene = Some(scene);
+        self.icon_scale = icon_scale;
+        self.end_reserve = end_reserve;
         self.lay_out();
         self.repaint(dev, text, theme);
         self.show_hover(hover, theme);
@@ -496,8 +528,12 @@ impl Bar {
         let Some(scene) = &self.scene else { return };
         let s = self.monitor.scale;
         let vertical = self.side.is_vertical();
-        let span = if vertical { self.area.height() } else { self.area.width() } as f32 / s - 2.0 * self.shoulder();
+        let mut span = if vertical { self.area.height() } else { self.area.width() } as f32 / s - 2.0 * self.shoulder();
+        if self.kind == BarKind::Apps && self.end_reserve > 0.0 {
+            span = (span - 2.0 * self.end_reserve).max(0.0);
+        }
         let contents = Contents {
+            start: self.kind != BarKind::Controls,
             tasks: scene.tasks.len(),
             tray: scene.tray.len(),
             chevron: scene.chevron.is_some(),
@@ -507,7 +543,18 @@ impl Bar {
             clock: scene.clock.is_some(),
         };
         let swell = self.lens.swell();
-        let parts = layout_dock(self.thick + swell, span, vertical, contents);
+        let parts = layout_dock(self.thick + swell, span, vertical, self.icon_scale, contents);
+        if parts.len <= 0.0 {
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+            }
+            self.dock = None;
+            self.rest = None;
+            self.shrinking = false;
+            self.parts = DockParts::default();
+            self.hits.clear();
+            return;
+        }
         let dock = self.dock_for(parts.len, swell);
         let rest = self.dock_for(parts.len, 0.0);
         self.rest = Some(rest);
@@ -552,7 +599,7 @@ impl Bar {
             w: dock.width() as f32 / s - 2.0 * dx,
             h: dock.height() as f32 / s - 2.0 * dy,
         };
-        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s };
+        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icon_scale: self.icon_scale };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
@@ -575,7 +622,7 @@ impl Bar {
             let r = match hit {
                 BarHit::Battery if !vertical => wide_highlight(cell, self.side, HIGHLIGHT),
                 BarHit::Battery | BarHit::Clock => wide_highlight(cell, self.side, self.thick - 2.0 * WIDE_INSET),
-                _ => highlight_rect(cell, self.side, if grows { 1.0 + GROWTH } else { 1.0 }),
+                _ => highlight_rect(cell, self.side, self.icon_scale, if grows { 1.0 + GROWTH } else { 1.0 }),
             };
             RectF { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }
         });
@@ -652,7 +699,9 @@ fn cell_on_screen(window: RectI, cell: RectF, scale: f32) -> RectI {
 
 impl Drop for Bar {
     fn drop(&mut self) {
-        drop::refuse(self.hwnd);
+        if self.kind != BarKind::Controls {
+            drop::refuse(self.hwnd);
+        }
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
@@ -661,7 +710,7 @@ impl Drop for Bar {
 
 /// Every clickable part, in DIPs.
 fn hits_of(p: &DockParts) -> Vec<(RectF, BarHit)> {
-    let mut v = vec![(p.start, BarHit::Start)];
+    let mut v: Vec<(RectF, BarHit)> = p.start.into_iter().map(|r| (r, BarHit::Start)).collect();
     v.extend(p.search.map(|r| (r, BarHit::Search)));
     v.extend(p.tasks.iter().enumerate().map(|(i, r)| (*r, BarHit::Task(i))));
     v.extend(p.more.map(|r| (r, BarHit::More)));
@@ -709,6 +758,7 @@ struct Look<'a> {
     side: Side,
     lens: Lens,
     hair: f32,
+    icon_scale: f32,
 }
 
 impl Look<'_> {
@@ -719,21 +769,28 @@ impl Look<'_> {
     }
 }
 
+fn fit_icon(cell: RectF, side: Side, size: f32) -> f32 {
+    let across = if side.is_vertical() { cell.w } else { cell.h };
+    size.min((across - 2.0 * HIGHLIGHT_EDGE).max(8.0))
+}
+
 fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look: &Look) {
-    let (theme, side, hair) = (look.theme, look.side, look.hair);
+    let (theme, side, hair, sc) = (look.theme, look.side, look.hair, look.icon_scale);
     // The glass catches the light on the side facing the middle of the
     // screen; the light follows the corners round and dies away there.
     let (lit, dark) = (rim_point(body, 0.0, 0.0, side), rim_point(body, DOCK_RADIUS, 0.0, side));
     p.fading_stroke(&rim_path(body, DOCK_RADIUS, hair / 2.0, side), hair, RIM, lit, dark);
-    windows_logo(p, parts.start, scene.accent, look.zoom(parts.start));
+    if let Some(start) = parts.start {
+        windows_logo(p, start, scene.accent, fit_icon(start, side, LOGO * sc * look.zoom(start)));
+    }
     if let Some(cell) = parts.search {
-        p.icon(GLYPH_SEARCH, cell, SEARCH_ICON * look.zoom(cell), theme.text);
+        p.icon(GLYPH_SEARCH, cell, fit_icon(cell, side, SEARCH_ICON * sc * look.zoom(cell)), theme.text);
     }
     for (cell, t) in parts.tasks.iter().zip(&scene.tasks) {
         task(p, *cell, t, scene.accent, look);
     }
     if let Some(more) = parts.more {
-        p.icon(GLYPH_MORE, more, ICON * 0.75, theme.text);
+        p.icon(GLYPH_MORE, more, fit_icon(more, side, ICON * 0.75 * sc), theme.text);
     }
     let faint = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, 0x50);
     let d = parts.divider;
@@ -746,16 +803,16 @@ fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look
         p.round_rect(line, 0.5, faint);
     }
     if let (Some(cell), Some(open)) = (parts.chevron, scene.chevron) {
-        p.icon(chevron_glyph(side, open), cell, CHEVRON, theme.text);
+        p.icon(chevron_glyph(side, open), cell, fit_icon(cell, side, CHEVRON * sc), theme.text);
     }
     for (cell, bmp) in parts.tray.iter().zip(&scene.tray) {
         if let Some(bmp) = bmp {
-            p.crisp_image(bmp, centred(*cell, TRAY_ICON));
+            p.crisp_image(bmp, centred(*cell, fit_icon(*cell, side, TRAY_ICON * sc)));
         }
     }
     if let (Some(cell), Some(m)) = (parts.mic, scene.mic) {
         let (glyph, color) = mic_look(m, scene.accent, theme);
-        p.icon(glyph, cell, MIC_ICON, color);
+        p.icon(glyph, cell, fit_icon(cell, side, MIC_ICON * sc), color);
     }
     if let (Some(cell), Some(level)) = (parts.battery, scene.battery) {
         battery(p, cell, level, theme, side.is_vertical());
@@ -778,13 +835,14 @@ fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
     };
     let zoom = look.zoom(cell);
     if let Some(c) = back {
-        p.round_rect(highlight_rect(cell, side, zoom), HIGHLIGHT_RADIUS * zoom, c);
+        p.round_rect(highlight_rect(cell, side, look.icon_scale, zoom), HIGHLIGHT_RADIUS * zoom, c);
     }
-    let icon = centred(cell, ICON * zoom);
+    let icon_size = fit_icon(cell, side, ICON * look.icon_scale * zoom);
+    let icon = centred(cell, icon_size);
     match (&t.icon, &t.large) {
         (_, Some(large)) if zoom >= ZOOM_MIN => p.scaled_image(large, icon),
         (Some(bmp), _) => p.crisp_image(bmp, icon),
-        (None, _) => p.icon(GLYPH_APP, icon, ICON * 0.8 * zoom, theme.subtext),
+        (None, _) => p.icon(GLYPH_APP, icon, icon_size * 0.8, theme.subtext),
     }
     if let Some(n) = &t.badge {
         let st = TextStyle { size: BADGE_TEXT, weight: 700, color: Rgba(0xFF, 0xFF, 0xFF, 0xFF), align: Align::Center, ..TextStyle::default() };
@@ -794,7 +852,7 @@ fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
     }
     if t.running {
         let c = if t.active { accent } else { theme.subtext };
-        let pill = pill_rect(cell, side, t.active, zoom);
+        let pill = pill_rect(cell, side, t.active, look.icon_scale, zoom);
         p.round_rect(pill, PILL_THICK / 2.0, c);
     }
 }
@@ -807,10 +865,10 @@ fn badge_rect(icon: RectF, w: f32) -> RectF {
 
 /// The square behind an icon (hovered, or its app in front): centred on it,
 /// with room for the running pill beside it. It grows with its icon.
-fn highlight_rect(cell: RectF, side: Side, zoom: f32) -> RectF {
+fn highlight_rect(cell: RectF, side: Side, icon_scale: f32, zoom: f32) -> RectF {
     let (across, along) = if side.is_vertical() { (cell.w, cell.h) } else { (cell.h, cell.w) };
-    let size = HIGHLIGHT.min(along - HIGHLIGHT_APART) * zoom;
-    centred(cell, size.min(across - 2.0 * HIGHLIGHT_EDGE))
+    let size = (HIGHLIGHT * icon_scale).min(along - HIGHLIGHT_APART) * zoom;
+    centred(cell, size.min((across - 2.0 * HIGHLIGHT_EDGE).max(8.0)))
 }
 
 /// The highlight of a part that is longer than its neighbours: nearly the
@@ -831,10 +889,10 @@ fn battery_spots(cell: RectF, text_w: f32) -> (RectF, f32) {
 
 /// The running pill: centred along the cell, midway between the screen-edge
 /// side and the highlight; longer for the app in front.
-fn pill_rect(cell: RectF, side: Side, active: bool, zoom: f32) -> RectF {
+fn pill_rect(cell: RectF, side: Side, active: bool, icon_scale: f32, zoom: f32) -> RectF {
     let len = if active { PILL_ACTIVE } else { PILL_RUNNING };
     let across = if side.is_vertical() { cell.w } else { cell.h };
-    let inset = ((across - highlight_rect(cell, side, zoom).w) / 2.0 - PILL_THICK) / 2.0;
+    let inset = ((across - highlight_rect(cell, side, icon_scale, zoom).w) / 2.0 - PILL_THICK) / 2.0;
     if side.is_vertical() {
         let x = if side == Side::Left { cell.x + inset } else { cell.x + cell.w - inset - PILL_THICK };
         RectF { x, y: cell.y + (cell.h - len) / 2.0, w: PILL_THICK, h: len }
@@ -845,8 +903,7 @@ fn pill_rect(cell: RectF, side: Side, active: bool, zoom: f32) -> RectF {
 }
 
 /// Four squares, centred in the Start cell.
-fn windows_logo(p: &mut Painter, cell: RectF, c: Rgba, zoom: f32) {
-    let size = LOGO * zoom;
+fn windows_logo(p: &mut Painter, cell: RectF, c: Rgba, size: f32) {
     let sq = (size - LOGO_GAP) / 2.0;
     let x0 = cell.x + (cell.w - size) / 2.0;
     let y0 = cell.y + (cell.h - size) / 2.0;
@@ -948,9 +1005,9 @@ mod tests {
 
     #[test]
     fn hits_find_the_part_under_the_pointer() {
-        let parts = layout_dock(48.0, 1536.0, false, Contents { battery: true, clock: true, ..Contents::default() });
+        let parts = layout_dock(48.0, 1536.0, false, 1.0, Contents { start: true, battery: true, clock: true, ..Contents::default() });
         let hits = hits_of(&parts);
-        assert_eq!(hit_at(&hits, parts.start.x + 1.0, 24.0), Some(BarHit::Start));
+        assert_eq!(hit_at(&hits, parts.start.unwrap().x + 1.0, 24.0), Some(BarHit::Start));
         assert_eq!(hit_at(&hits, parts.battery.unwrap().x + 1.0, 24.0), Some(BarHit::Battery));
         assert_eq!(parts.mic, None);
         let theme = Theme::default();
@@ -966,7 +1023,7 @@ mod tests {
     fn a_grown_icon_stays_inside_its_highlight_and_both_inside_the_dock() {
         for thick in [32.0, 36.0, 48.0, 72.0] {
             let cell = RectF { x: 0.0, y: 100.0, w: thick + Lens::full(0.0).swell(), h: 36.0 };
-            let hl = highlight_rect(cell, Side::Left, 1.0 + GROWTH);
+            let hl = highlight_rect(cell, Side::Left, 1.0, 1.0 + GROWTH);
             let icon = centred(cell, ICON * (1.0 + GROWTH));
             assert!(hl.x >= cell.x + HIGHLIGHT_EDGE && hl.x + hl.w <= cell.x + cell.w - HIGHLIGHT_EDGE, "{thick}");
             assert!(icon.x >= hl.x + 3.0 && icon.y >= hl.y + 3.0, "{thick}");
@@ -979,18 +1036,18 @@ mod tests {
         for thick in [32.0, 40.0, 48.0, 72.0] {
             for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
                 let cell = if side.is_vertical() { RectF { x: 0.0, y: 100.0, w: thick, h: 36.0 } } else { RectF { x: 100.0, y: 0.0, w: 36.0, h: thick } };
-                let (hl, icon) = (highlight_rect(cell, side, 1.0), centred(cell, ICON));
+                let (hl, icon) = (highlight_rect(cell, side, 1.0, 1.0), centred(cell, ICON));
                 let mid = |r: RectF| (r.x + r.w / 2.0, r.y + r.h / 2.0);
                 assert_eq!((hl.w, mid(hl)), (hl.h, mid(icon)), "{thick} {side:?}");
                 assert!(hl.w >= ICON + 4.0);
-                let pill = pill_rect(cell, side, true, 1.0);
+                let pill = pill_rect(cell, side, true, 1.0, 1.0);
                 let apart = pill.x + pill.w <= hl.x || hl.x + hl.w <= pill.x || pill.y + pill.h <= hl.y || hl.y + hl.h <= pill.y;
                 assert!(apart, "{thick} {side:?}: {pill:?} {hl:?}");
                 assert!(pill.x >= cell.x && pill.y >= cell.y && pill.x + pill.w <= cell.x + cell.w && pill.y + pill.h <= cell.y + cell.h);
             }
         }
         // Narrow tray cells keep a gap between neighbours.
-        assert_eq!(highlight_rect(RectF { x: 0.0, y: 0.0, w: 40.0, h: 30.0 }, Side::Left, 1.0).w, 26.0);
+        assert_eq!(highlight_rect(RectF { x: 0.0, y: 0.0, w: 40.0, h: 30.0 }, Side::Left, 1.0, 1.0).w, 26.0);
     }
 
     #[test]
@@ -1000,7 +1057,7 @@ mod tests {
             let cell = RectF { x: 100.0, y: 0.0, w: super::super::layout::BATTERY_LEN, h: swollen };
             let hl = wide_highlight(cell, Side::Bottom, HIGHLIGHT);
             // As tall as the arrow's and the microphone's, at the same height.
-            let next = highlight_rect(RectF { w: 36.0, ..cell }, Side::Bottom, 1.0);
+            let next = highlight_rect(RectF { w: 36.0, ..cell }, Side::Bottom, 1.0, 1.0);
             assert_eq!((hl.y, hl.h), (next.y, next.h), "{thick}");
             // "7%", "78%", "100%".
             for text_w in [17.0, 24.0, 31.0] {
@@ -1017,11 +1074,11 @@ mod tests {
     #[test]
     fn the_running_pill_faces_the_screen_edge_and_grows_when_active() {
         let v = RectF { x: 0.0, y: 100.0, w: 40.0, h: 36.0 };
-        assert_eq!(pill_rect(v, Side::Left, true, 1.0), RectF { x: 1.5, y: 110.0, w: 3.0, h: 16.0 });
-        assert_eq!(pill_rect(v, Side::Right, false, 1.0), RectF { x: 35.5, y: 115.0, w: 3.0, h: 6.0 });
+        assert_eq!(pill_rect(v, Side::Left, true, 1.0, 1.0), RectF { x: 1.5, y: 110.0, w: 3.0, h: 16.0 });
+        assert_eq!(pill_rect(v, Side::Right, false, 1.0, 1.0), RectF { x: 35.5, y: 115.0, w: 3.0, h: 6.0 });
         let h = RectF { x: 100.0, y: 0.0, w: 36.0, h: 40.0 };
-        assert_eq!(pill_rect(h, Side::Bottom, false, 1.0), RectF { x: 115.0, y: 35.5, w: 6.0, h: 3.0 });
-        assert_eq!(pill_rect(h, Side::Top, true, 1.0), RectF { x: 110.0, y: 1.5, w: 16.0, h: 3.0 });
+        assert_eq!(pill_rect(h, Side::Bottom, false, 1.0, 1.0), RectF { x: 115.0, y: 35.5, w: 6.0, h: 3.0 });
+        assert_eq!(pill_rect(h, Side::Top, true, 1.0, 1.0), RectF { x: 110.0, y: 1.5, w: 16.0, h: 3.0 });
     }
 
     #[test]
@@ -1052,11 +1109,11 @@ mod tests {
             active,
             flashing: false,
         };
-        let contents = Contents { search: true, tasks: 8, tray: 0, chevron: true, mic: true, battery: true, clock: true };
-        let w = layout_dock(THICK, 1200.0, false, contents).len.ceil();
+        let contents = Contents { start: true, search: true, tasks: 8, tray: 0, chevron: true, mic: true, battery: true, clock: true };
+        let w = layout_dock(THICK, 1200.0, false, 1.0, contents).len.ceil();
         let lens = lens(w);
         let thick = THICK + lens.swell();
-        let parts = layout_dock(thick, 1200.0, false, contents).moved(0.0, h - thick);
+        let parts = layout_dock(thick, 1200.0, false, 1.0, contents).moved(0.0, h - thick);
         shot::clear(name, w as u32, h as u32, |p| {
             let tasks = vec![
                 app(p, '\u{E8B7}', Rgba(0xEA, 0xB3, 0x08, 0xFF), (true, false), None),
@@ -1080,7 +1137,7 @@ mod tests {
                 tray: Vec::new(),
                 chevron: Some(false),
             };
-            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5 };
+            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icon_scale: 1.0 };
             paint(p, &parts, RectF { x: 0.0, y: h - thick, w, h: thick }, &scene, &look);
         });
     }

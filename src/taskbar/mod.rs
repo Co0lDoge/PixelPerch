@@ -61,13 +61,15 @@ use crate::monitors::{self, MonitorInfo};
 use crate::notifications::store::NotifItem;
 use crate::render::device::RenderDevice;
 use crate::ui::painter::TextCache;
-use bar::{Bar, BarHit, BarScene, Mic};
+use bar::{Bar, BarHit, BarKind, BarScene, Mic};
 use geometry::Side;
 use hide::Place;
 use tasks::{ShellEvent, TaskList};
 use explorer::Marker;
 use watchdog::Watchdog;
 
+/// Minimum gap in DIPs between the centred apps bar and the end controls bar.
+const SPLIT_GAP: f32 = 8.0;
 /// Redraws the clock at the top of each minute (on the first bar).
 const TIMER_CLOCK: usize = 1;
 /// Drops flyouts once their closing fade is over.
@@ -106,7 +108,12 @@ fn mode_of(t: &TaskbarCfg) -> Option<Mode> {
 
 /// Whether a config change needs the bars re-created (rather than redrawn).
 fn same_bars(a: &TaskbarCfg, b: &TaskbarCfg) -> bool {
-    a.monitors == b.monitors && a.shape == b.shape && a.edge == b.edge && a.height_dip() == b.height_dip() && a.gap_dip() == b.gap_dip()
+    a.monitors == b.monitors
+        && a.shape == b.shape
+        && a.edge == b.edge
+        && a.split == b.split
+        && a.height_dip() == b.height_dip()
+        && a.gap_dip() == b.gap_dip()
 }
 
 /// Work queued while the host was busy.
@@ -456,9 +463,9 @@ impl Host {
         }
     }
 
-    /// Our tray window stands where the primary monitor's bar is.
+    /// Our tray window stands where the tray-hosting bar is.
     fn place_tray(&self) {
-        let primary = self.bars.iter().find(|b| b.monitor.primary).or(self.bars.first());
+        let primary = self.tray_bar().map(|i| &self.bars[i]);
         if let (Some(t), Some(b)) = (&self.tray, primary) {
             t.set_frame(b.rect);
         }
@@ -478,15 +485,18 @@ impl Host {
     }
 
     fn add_bars(&mut self, mons: Vec<MonitorInfo>) {
+        let kinds: &[BarKind] = if self.cfg.split { &[BarKind::Apps, BarKind::Controls] } else { &[BarKind::Combined] };
         for m in mons {
-            match Bar::new(&self.dev, &m, &self.cfg, self.side) {
-                Ok(mut b) => {
-                    if let Err(e) = b.visual.set_theme(&self.theme) {
-                        log::debug(&format!("taskbar theme failed: {e}"));
+            for &kind in kinds {
+                match Bar::new(&self.dev, &m, &self.cfg, self.side, kind) {
+                    Ok(mut b) => {
+                        if let Err(e) = b.visual.set_theme(&self.theme) {
+                            log::debug(&format!("taskbar theme failed: {e}"));
+                        }
+                        self.bars.push(b);
                     }
-                    self.bars.push(b);
+                    Err(e) => log::debug(&format!("taskbar bar for {} failed: {e}", m.id)),
                 }
-                Err(e) => log::debug(&format!("taskbar bar for {} failed: {e}", m.id)),
             }
         }
     }
@@ -498,7 +508,7 @@ impl Host {
             return;
         }
         let stays = self.cfg.hiding() == BarHide::Off;
-        let here: Vec<RectI> = self.bars.iter().filter(|_| stays).map(|b| b.area).collect();
+        let here: Vec<RectI> = self.bars.iter().filter(|b| stays && b.kind != BarKind::Controls).map(|b| b.area).collect();
         let mut gone = explorer::hidden_tray_rects();
         gone.append(&mut self.held);
         workarea::keep(&gone, &here, &mut self.work_guard, buttons::now_ms());
@@ -559,36 +569,73 @@ impl Host {
 
     fn scene(&mut self, i: usize) -> BarScene {
         let hwnd = self.bars[i].hwnd;
-        let tasks = self.task_cells(i);
-        let (tray, chevron) = self.tray_scene(i);
+        let kind = self.bars[i].kind;
+        let has_apps = kind != BarKind::Controls;
+        let has_controls = kind != BarKind::Apps;
+        let tasks = if has_apps { self.task_cells(i) } else { Vec::new() };
+        let (tray, chevron) = if has_controls { self.tray_scene(i) } else { (Vec::new(), None) };
         BarScene {
-            clock: self.cfg.clock.then(|| if self.side.is_vertical() { clock::clock_text_short() } else { clock::clock_text() }),
+            clock: (has_controls && self.cfg.clock).then(|| if self.side.is_vertical() { clock::clock_text_short() } else { clock::clock_text() }),
             accent: self.theme.accent,
             hover: self.hover.filter(|(h, _)| *h == hwnd.0 as isize).map(|(_, p)| p),
-            search: self.cfg.search,
-            mic: self.mic_button(),
-            battery: self.battery,
+            search: has_apps && self.cfg.search,
+            mic: if has_controls { self.mic_button() } else { None },
+            battery: if has_controls { self.battery } else { None },
             tasks,
             tray,
             chevron,
         }
     }
 
-    /// Draws dock `i`; one that is tucked away is drawn when it comes out.
-    pub(super) fn redraw(&mut self, i: usize) {
+    fn end_reserve(&self, i: usize) -> f32 {
+        if self.bars[i].kind != BarKind::Apps {
+            return 0.0;
+        }
+        let mon = &self.bars[i].monitor.id;
+        let len = self
+            .bars
+            .iter()
+            .find(|b| b.kind == BarKind::Controls && b.monitor.id == *mon)
+            .map(Bar::dock_len_dip)
+            .unwrap_or(0.0);
+        if len > 0.0 { len + self.cfg.gap_dip() + SPLIT_GAP } else { 0.0 }
+    }
+
+    fn redraw_one(&mut self, i: usize) {
         if self.bars[i].hiding.place() != Place::Out {
             return;
         }
         let scene = self.scene(i);
-        self.bars[i].draw(&self.dev, &self.text, &self.theme, scene);
+        let reserve = self.end_reserve(i);
+        self.bars[i].draw(&self.dev, &self.text, &self.theme, scene, self.cfg.icon_scale(), reserve);
         if self.tray_bar() == Some(i) {
             self.publish_tray_rects();
         }
     }
 
+    /// Draws dock `i`; one that is tucked away is drawn when it comes out.
+    pub(super) fn redraw(&mut self, i: usize) {
+        let prev = self.bars[i].dock_len_dip();
+        self.redraw_one(i);
+        if self.bars[i].kind == BarKind::Controls && (self.bars[i].dock_len_dip() - prev).abs() > 0.5 {
+            let mon = self.bars[i].monitor.id.clone();
+            if let Some(apps) = self.bars.iter().position(|b| b.kind == BarKind::Apps && b.monitor.id == mon) {
+                self.redraw_one(apps);
+            }
+        }
+    }
+
     fn redraw_all(&mut self) {
+        // Draw controls first so apps bars see their current reserved width.
         for i in 0..self.bars.len() {
-            self.redraw(i);
+            if self.bars[i].kind == BarKind::Controls {
+                self.redraw_one(i);
+            }
+        }
+        for i in 0..self.bars.len() {
+            if self.bars[i].kind != BarKind::Controls {
+                self.redraw_one(i);
+            }
         }
     }
 
@@ -755,7 +802,7 @@ impl Host {
     /// grow or shrink.
     fn move_lens(&mut self, i: usize, at: Option<i32>) {
         let b = &mut self.bars[i];
-        if b.hiding.place() != Place::Out {
+        if b.kind == BarKind::Controls || b.hiding.place() != Place::Out {
             return;
         }
         let next = match at {

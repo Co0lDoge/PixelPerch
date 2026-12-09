@@ -59,6 +59,15 @@ pub fn reserve_rect(monitor: RectI, scale: f32, thick_dip: f32, gap_dip: f32, si
     bar_rect(monitor, scale, thick_dip + 2.0 * gap_dip, side)
 }
 
+fn place_dock(area: RectI, t: i32, g: i32, len: i32, a: i32, side: Side) -> RectI {
+    match side {
+        Side::Bottom => RectI { left: a, top: area.bottom - g - t, right: a + len, bottom: area.bottom - g },
+        Side::Top => RectI { left: a, top: area.top + g, right: a + len, bottom: area.top + g + t },
+        Side::Left => RectI { left: area.left + g, top: a, right: area.left + g + t, bottom: a + len },
+        Side::Right => RectI { left: area.right - g - t, top: a, right: area.right - g, bottom: a + len },
+    }
+}
+
 /// The dock window: `gap_dip` in from the screen-edge side of `area`,
 /// centred along it, and never longer than it.
 pub fn dock_rect(area: RectI, scale: f32, thick_dip: f32, gap_dip: f32, len_dip: f32, side: Side) -> RectI {
@@ -67,12 +76,18 @@ pub fn dock_rect(area: RectI, scale: f32, thick_dip: f32, gap_dip: f32, len_dip:
     let span = if side.is_vertical() { area.bottom - area.top } else { area.right - area.left };
     let len = px(len_dip).min(span);
     let a = if side.is_vertical() { area.top } else { area.left } + (span - len) / 2;
-    match side {
-        Side::Bottom => RectI { left: a, top: area.bottom - g - t, right: a + len, bottom: area.bottom - g },
-        Side::Top => RectI { left: a, top: area.top + g, right: a + len, bottom: area.top + g + t },
-        Side::Left => RectI { left: area.left + g, top: a, right: area.left + g + t, bottom: a + len },
-        Side::Right => RectI { left: area.right - g - t, top: a, right: area.right - g, bottom: a + len },
-    }
+    place_dock(area, t, g, len, a, side)
+}
+
+/// A dock window anchored at the end of `area` (right on horizontal, bottom on
+/// vertical), inset by `gap_dip`.
+pub fn dock_end_rect(area: RectI, scale: f32, thick_dip: f32, gap_dip: f32, len_dip: f32, side: Side) -> RectI {
+    let px = |d: f32| (d * scale).round() as i32;
+    let (t, g) = (px(thick_dip), px(gap_dip));
+    let (start, end) = if side.is_vertical() { (area.top, area.bottom) } else { (area.left, area.right) };
+    let len = px(len_dip).min(end - start);
+    let a = (end - g - len).max(start);
+    place_dock(area, t, g, len, a, side)
 }
 
 /// Where a menu opened by a click on the dock itself hangs from: the
@@ -180,6 +195,15 @@ mod tests {
         let m = RectI { left: 0, top: 0, right: 1920, bottom: 1080 };
         assert_eq!(dock_rect(m, 1.25, 48.0, 8.0, 400.0, Side::Bottom), RectI { left: 710, top: 1010, right: 1210, bottom: 1070 });
         assert_eq!(dock_rect(m, 1.25, 48.0, 8.0, 400.0, Side::Left), RectI { left: 10, top: 290, right: 70, bottom: 790 });
+    }
+
+    #[test]
+    fn end_dock_hugs_the_end_of_its_side() {
+        let m = RectI { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert_eq!(dock_end_rect(m, 1.25, 48.0, 8.0, 200.0, Side::Bottom), RectI { left: 1660, top: 1010, right: 1910, bottom: 1070 });
+        assert_eq!(dock_end_rect(m, 1.25, 48.0, 0.0, 200.0, Side::Bottom), RectI { left: 1670, top: 1020, right: 1920, bottom: 1080 });
+        assert_eq!(dock_end_rect(m, 1.25, 48.0, 8.0, 200.0, Side::Left), RectI { left: 10, top: 820, right: 70, bottom: 1070 });
+        assert_eq!(dock_end_rect(m, 1.0, 48.0, 8.0, 5000.0, Side::Bottom), RectI { left: 0, top: 1024, right: 1920, bottom: 1072 });
     }
 
     #[test]

@@ -400,6 +400,10 @@ pub struct TaskbarCfg {
     pub height: f32,
     /// Gap between the dock and the screen edge in DIPs (0..=24).
     pub gap: f32,
+    /// Separate apps (centred) and controls (at the end) into two docks.
+    pub split: bool,
+    /// Scale of dock icons (0.5..=2.0).
+    pub icon_scale: f32,
     /// Pinned apps: paths or `shell:AppsFolder\<id>`. Absent until imported
     /// once from Windows' own pins.
     pub pinned: Option<Vec<String>>,
@@ -423,6 +427,8 @@ impl Default for TaskbarCfg {
             clock: false,
             height: 48.0,
             gap: 8.0,
+            split: false,
+            icon_scale: 1.0,
             pinned: None,
         }
     }
@@ -443,6 +449,10 @@ impl TaskbarCfg {
             BarShape::Notch => 0.0,
             BarShape::Island => self.gap.clamp(0.0, 24.0),
         }
+    }
+
+    pub fn icon_scale(&self) -> f32 {
+        self.icon_scale.clamp(0.5, 2.0)
     }
 }
 
@@ -727,10 +737,13 @@ mod tests {
 
     #[test]
     fn taskbar_section_parses() {
-        let c = parse("[taskbar]\nenabled = true\nmonitors = \"primary\"\ngap = 4\nheight = 100\npinned = ['C:\\x.exe']\n").unwrap();
-        assert!(c.taskbar.enabled);
+        let c = parse("[taskbar]\nenabled = true\nmonitors = \"primary\"\ngap = 4\nheight = 100\nsplit = true\nicon_scale = 3.0\npinned = ['C:\\x.exe']\n").unwrap();
+        assert!(c.taskbar.enabled && c.taskbar.split);
         assert_eq!((c.taskbar.monitors, c.taskbar.gap), (BarMonitors::Primary, 4.0));
         assert_eq!(c.taskbar.height_dip(), 72.0);
+        assert_eq!(c.taskbar.icon_scale(), 2.0);
+        assert_eq!(TaskbarCfg { icon_scale: 0.1, ..TaskbarCfg::default() }.icon_scale(), 0.5);
+        assert_eq!((TaskbarCfg::default().split, TaskbarCfg::default().icon_scale()), (false, 1.0));
         assert_eq!(c.taskbar.pinned, Some(vec!["C:\\x.exe".to_string()]));
     }
 
