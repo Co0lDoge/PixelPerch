@@ -6,10 +6,13 @@ use std::collections::HashSet;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowRect, IsIconic, IsWindowArranged, IsWindowVisible, IsZoomed, KillTimer, SM_CXSCREEN, SM_CYSCREEN, SetTimer};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic, IsWindowArranged, IsWindowVisible, IsZoomed,
+    KillTimer, SM_CXSCREEN, SM_CYSCREEN, SetTimer,
+};
 use windows::core::BOOL;
 
-use super::hide::{Cover, Hiding, Place, Seen, cover_of};
+use super::hide::{Cover, Hiding, Place, Seen, cover_of, cover_with_shell, is_start_menu};
 use super::{Host, winwatch};
 use crate::layout::RectI;
 use crate::{log, monitors};
@@ -76,6 +79,20 @@ fn see(hwnd: HWND) -> Option<(String, Seen)> {
     }
 }
 
+/// The screen Windows' Start menu (or Search) is currently open on, if any.
+fn start_screen() -> Option<String> {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() || !unsafe { IsWindowVisible(fg) }.as_bool() {
+        return None;
+    }
+    let (_, exe) = winwatch::process_of(fg);
+    if !is_start_menu(&exe) || winwatch::facts(fg).cloaked {
+        return None;
+    }
+    let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    monitors::info_for(mon).map(|m| m.id)
+}
+
 impl Host {
     /// The windows changed: docks go or come back as `hide` says.
     pub(super) fn refresh_hiding(&mut self) {
@@ -103,8 +120,14 @@ impl Host {
                 covers.push((screen.id.clone(), c));
             }
         }
+        let start_mon = self.cfg.show_with_start.then(start_screen).flatten();
         for i in 0..self.bars.len() {
             let Some(cover) = covers.iter().find(|(id, _)| *id == self.bars[i].monitor.id).map(|(_, c)| *c) else { continue };
+            let mon = &self.bars[i].monitor.id;
+            let start_open = start_mon.as_deref() == Some(mon.as_str());
+            let flyout_open = self.cfg.show_with_start
+                && self.flyout.as_ref().is_some_and(|f| self.bars[f.bar].monitor.id == *mon);
+            let cover = cover_with_shell(cover, start_open, flyout_open);
             let next = self.bars[i].hiding.set_cover(cover, self.in_use(i));
             self.apply_hiding(i, next);
         }
@@ -205,5 +228,8 @@ impl Host {
     pub(super) fn on_away_timer(&mut self, i: usize) {
         let next = self.bars[i].hiding.look(self.in_use(i));
         self.apply_hiding(i, next);
+        if next.place() != Place::Out {
+            self.refresh_hiding();
+        }
     }
 }

@@ -402,6 +402,8 @@ pub struct TaskbarCfg {
     pub gap: f32,
     /// Separate apps (centred) and controls (at the end) into two docks.
     pub split: bool,
+    /// Show the dock over fullscreen windows while Start is open.
+    pub show_with_start: bool,
     /// Scale of dock icons (0.5..=2.0).
     pub icon_scale: f32,
     /// Pinned apps: paths or `shell:AppsFolder\<id>`. Absent until imported
@@ -428,6 +430,7 @@ impl Default for TaskbarCfg {
             height: 48.0,
             gap: 8.0,
             split: false,
+            show_with_start: true,
             icon_scale: 1.0,
             pinned: None,
         }
@@ -737,13 +740,13 @@ mod tests {
 
     #[test]
     fn taskbar_section_parses() {
-        let c = parse("[taskbar]\nenabled = true\nmonitors = \"primary\"\ngap = 4\nheight = 100\nsplit = true\nicon_scale = 3.0\npinned = ['C:\\x.exe']\n").unwrap();
-        assert!(c.taskbar.enabled && c.taskbar.split);
+        let c = parse("[taskbar]\nenabled = true\nmonitors = \"primary\"\ngap = 4\nheight = 100\nsplit = true\nshow_with_start = false\nicon_scale = 3.0\npinned = ['C:\\x.exe']\n").unwrap();
+        assert!(c.taskbar.enabled && c.taskbar.split && !c.taskbar.show_with_start);
         assert_eq!((c.taskbar.monitors, c.taskbar.gap), (BarMonitors::Primary, 4.0));
         assert_eq!(c.taskbar.height_dip(), 72.0);
         assert_eq!(c.taskbar.icon_scale(), 2.0);
         assert_eq!(TaskbarCfg { icon_scale: 0.1, ..TaskbarCfg::default() }.icon_scale(), 0.5);
-        assert_eq!((TaskbarCfg::default().split, TaskbarCfg::default().icon_scale()), (false, 1.0));
+        assert_eq!((TaskbarCfg::default().split, TaskbarCfg::default().show_with_start, TaskbarCfg::default().icon_scale()), (false, true, 1.0));
         assert_eq!(c.taskbar.pinned, Some(vec!["C:\\x.exe".to_string()]));
     }
 

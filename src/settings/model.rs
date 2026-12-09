@@ -244,6 +244,7 @@ pub fn pages() -> Vec<Page> {
                 row("Clock on the dock", "The notch already shows the time when nothing is playing", toggle("taskbar", "clock", |c| c.taskbar.clock)),
                 row("Icon zoom", "Icons grow under the pointer", toggle("taskbar", "zoom", |c| c.taskbar.zoom)),
                 row("Split bar", "Apps in the middle, tray and clock at the end", toggle("taskbar", "split", |c| c.taskbar.split)),
+                row("Show with Start menu", "Show the dock over fullscreen windows when Start opens", toggle("taskbar", "show_with_start", |c| c.taskbar.show_with_start)),
                 row("Icon scale", "Size of dock icons", slider("taskbar", "icon_scale", 0.5, 2.0, 0.1, "×", |c| c.taskbar.icon_scale())),
                 row("Size", "How thick the dock is", slider("taskbar", "height", 32.0, 72.0, 2.0, "", |c| c.taskbar.height_dip())),
                 row("Gap from edge", "Space between an island dock and the screen edge", slider("taskbar", "gap", 0.0, 24.0, 1.0, "", |c| c.taskbar.gap.clamp(0.0, 24.0))),
@@ -394,7 +395,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(keys, ["enabled", "shape", "edge", "autohide", "hide", "monitors", "apps", "badges", "search", "mic", "clock", "zoom", "split", "icon_scale", "height", "gap"]);
+        assert_eq!(keys, ["enabled", "shape", "edge", "autohide", "hide", "monitors", "apps", "badges", "search", "mic", "clock", "zoom", "split", "show_with_start", "icon_scale", "height", "gap"]);
     }
 
     #[test]

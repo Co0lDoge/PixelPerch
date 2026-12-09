@@ -63,6 +63,27 @@ pub fn cover_of(windows: &[Seen], screen: RectI, dock: RectI, mode: BarHide) -> 
     }
 }
 
+/// Programs that own Windows' Start menu (and Search, which takes over when
+/// typing in Start).
+pub fn is_start_menu(exe: &str) -> bool {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    name.eq_ignore_ascii_case("StartMenuExperienceHost.exe")
+        || name.eq_ignore_ascii_case("SearchHost.exe")
+        || name.eq_ignore_ascii_case("SearchApp.exe")
+}
+
+/// Adjusts a screen's cover when Start is open on it, or when a dock flyout
+/// was opened from Start over a fullscreen window.
+pub fn cover_with_shell(cover: Cover, start_open: bool, flyout_open: bool) -> Cover {
+    if start_open {
+        Cover::Clear
+    } else if flyout_open && cover == Cover::Fullscreen {
+        Cover::Window
+    } else {
+        cover
+    }
+}
+
 /// How many looks in a row must find the pointer away before the dock goes.
 const AWAY_LOOKS: u32 = 2;
 
@@ -228,5 +249,27 @@ mod tests {
         assert_eq!(strip_rect(bottom, SCREEN, 2, Side::Bottom), RectI { top: 1078, ..SCREEN });
         let top = RectI { left: 700, top: 0, right: 1200, bottom: 50 };
         assert_eq!(strip_rect(top, SCREEN, 2, Side::Top), RectI { bottom: 2, ..top });
+    }
+
+    #[test]
+    fn start_menu_and_search_executables_are_recognised() {
+        assert!(is_start_menu(r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe"));
+        assert!(is_start_menu(r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe"));
+        assert!(is_start_menu("searchapp.exe"));
+        assert!(!is_start_menu(r"C:\Windows\explorer.exe"));
+        assert!(!is_start_menu(r"D:\Games\game.exe"));
+        assert!(!is_start_menu(""));
+    }
+
+    #[test]
+    fn start_uncovers_fullscreen_and_flyout_holds_until_closed() {
+        for cover in [Cover::Clear, Cover::Window, Cover::Fullscreen] {
+            assert_eq!(cover_with_shell(cover, true, false), Cover::Clear);
+            assert_eq!(cover_with_shell(cover, true, true), Cover::Clear);
+        }
+        assert_eq!(cover_with_shell(Cover::Fullscreen, false, true), Cover::Window);
+        assert_eq!(cover_with_shell(Cover::Fullscreen, false, false), Cover::Fullscreen);
+        assert_eq!(cover_with_shell(Cover::Window, false, true), Cover::Window);
+        assert_eq!(cover_with_shell(Cover::Clear, false, true), Cover::Clear);
     }
 }
